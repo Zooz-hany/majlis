@@ -134,6 +134,9 @@ input.field:focus,select.field:focus{border-color:var(--accent)}
   </header>
 
   <div id="members"></div>
+  <div id="noKeys" style="display:none;margin:10px 12px 0;padding:11px 13px;border-radius:14px;background:#2a1d12;border:1px solid #7c4a1e;font-size:12.5px;line-height:1.6">
+    مفيش ولا عضو شغال. افتح <b>الإعدادات ⚙️</b> وحط مفتاح واحد على الأقل (Gemini أو OpenAI أو xAI أو Muse) عشان الأعضاء يردّوا.
+  </div>
 
   <main id="chat">
     <div class="empty" id="empty">
@@ -173,7 +176,7 @@ input.field:focus,select.field:focus{border-color:var(--accent)}
     <button class="btn ghost" id="btnClear">مسح المحادثة</button>
     <div class="mnote" style="margin-top:10px">
       المفاتيح بتتحفظ في المتصفح بتاعك بس (localStorage) ومش بتتبعت لأي سيرفر غير الشركة صاحبة الموديل نفسه.
-      <br>Gemini شغال من غير مفتاح، فيه مفتاح جاهز متسجّل في التطبيق.
+      <br>العضو من غير مفتاح بيبقى متوقف لحد ما تحط مفتاحه.
     </div>
   </div>
 </div>
@@ -182,7 +185,7 @@ input.field:focus,select.field:focus{border-color:var(--accent)}
 
 <script>
 /* ================= إعدادات ثابتة ================= */
-const DEFAULT_GEMINI_KEY = ""; // هيتحط بعد ما نجيب المفتاح
+const DEFAULT_GEMINI_KEY = ""; // لو حطينا مفتاح جاهز يتحط هنا
 const PROVIDERS = {
   gemini: {label:"Google Gemini", ph:"مفتاح Gemini (AI Studio)", doc:"https://aistudio.google.com/apikey", base:"https://generativelanguage.googleapis.com/v1beta"},
   openai: {label:"OpenAI", ph:"مفتاح OpenAI (sk-…)", doc:"https://platform.openai.com/api-keys", base:"https://api.openai.com/v1"},
@@ -202,7 +205,7 @@ const STORE_KEY = "majlis.v1";
 
 /* ================= الحالة ================= */
 const state = {
-  keys: {}, models: {}, leader: "gemini", messages: [], busy: false
+  keys: {}, models: {}, bases: {}, leader: "gemini", messages: [], busy: false
 };
 const members = DEFAULT_MEMBERS.map(m => ({...m}));
 
@@ -213,6 +216,7 @@ function load(){
       const s = JSON.parse(raw);
       state.keys = s.keys || {};
       state.models = s.models || {};
+      state.bases = s.bases || {};
       state.leader = s.leader || "gemini";
       state.messages = Array.isArray(s.messages) ? s.messages : [];
     }
@@ -223,12 +227,13 @@ function load(){
 function save(){
   try{
     localStorage.setItem(STORE_KEY, JSON.stringify({
-      keys: state.keys, models: state.models, leader: state.leader,
+      keys: state.keys, models: state.models, bases: state.bases, leader: state.leader,
       messages: state.messages.slice(-200)
     }));
   }catch(e){ console.warn("save", e); }
 }
 function keyFor(m){ return (state.keys[m.id] || "").trim(); }
+function baseFor(m){ return ((state.bases[m.id] || "").trim() || PROVIDERS[m.provider].base).replace(/\/+$/, ""); }
 function isActive(m){
   if(m.provider === "none") return false;
   if(m.id === "gemini" && !keyFor(m) && DEFAULT_GEMINI_KEY) return true;
@@ -245,10 +250,11 @@ function renderMembers(){
   membersEl.innerHTML = "";
   members.forEach(m => {
     const el = document.createElement("div");
-    el.className = "chip" + (isActive(m) ? "" : " off") + (state.leader === m.id ? " leader" : "");
+    const lead = state.leader === m.id && isActive(m);
+    el.className = "chip" + (isActive(m) ? "" : " off") + (lead ? " leader" : "");
     el.dataset.id = m.id;
     el.innerHTML = `
-      ${state.leader === m.id ? '<span class="crown">👑</span>' : ''}
+      ${lead ? '<span class="crown">👑</span>' : ''}
       <div class="av" style="background:${m.color}22;border:1px solid ${m.color}66">${m.emoji}
         <span class="dot" style="background:${isActive(m) ? '#34d399' : '#64748b'}"></span>
       </div>
@@ -256,6 +262,8 @@ function renderMembers(){
     el.onclick = () => openMemberSheet(m);
     membersEl.appendChild(el);
   });
+  const anyActive = members.some(isActive);
+  const nk = $("#noKeys"); if(nk) nk.style.display = anyActive ? "none" : "block";
   const l = memberById(state.leader);
   $("#sub").textContent = `${members.filter(isActive).length} من ${members.length} شغالين` + (l ? ` · الليدر: ${l.name}` : "");
 }
@@ -327,7 +335,7 @@ async function callGemini(m, system, history, userText){
     contents,
     generationConfig: {temperature: 0.85, maxOutputTokens: 1200}
   };
-  const r = await fetch(`${PROVIDERS.gemini.base}/models/${encodeURIComponent(m.model)}:generateContent?key=${encodeURIComponent(key)}`, {
+  const r = await fetch(`${baseFor(m)}/models/${encodeURIComponent(m.model)}:generateContent?key=${encodeURIComponent(key)}`, {
     method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
   });
   const j = await r.json().catch(() => ({}));
@@ -343,7 +351,7 @@ async function callOpenAICompat(m, system, history, userText){
   const msgs = [{role:"system", content: system}]
     .concat(history.map(h => ({role: h.role === "assistant" ? "assistant" : "user", content: h.text})))
     .concat([{role:"user", content: userText}]);
-  const r = await fetch(`${prov.base}/chat/completions`, {
+  const r = await fetch(`${baseFor(m)}/chat/completions`, {
     method:"POST",
     headers:{"Content-Type":"application/json", "Authorization":"Bearer " + keyFor(m)},
     body: JSON.stringify({model: m.model, messages: msgs, temperature: 0.85, max_tokens: 1200})
@@ -554,6 +562,10 @@ function openSettings(focusId){
            <div class="row"><label>الموديل</label>
              <input class="field model" dir="ltr" value="${(m.model || "").replace(/"/g, "&quot;")}">
            </div>
+           <div class="row"><label>السيرفر</label>
+             <input class="field base" dir="ltr" placeholder="${prov.base}" value="${(state.bases[m.id] || "").replace(/"/g, "&quot;")}">
+           </div>
+           ${m.provider === "openai" ? `<div class="mnote">⚠️ OpenAI بيمنع المتصفح يبعت المفتاح على السيرفر بتاعه مباشرة، فالطلب بيرجع "Failed to fetch". لو عندك رابط بروكسي بسيط بيعدّي الطلب، حطّه في خانة السيرفر.</div>` : ""}
            <div class="mnote">${prov.doc ? `<a href="${prov.doc}" target="_blank" style="color:#8ab4ff">هات مفتاح ${prov.label} من هنا</a>` : ""}</div>`}
     `;
     list.appendChild(card);
@@ -568,8 +580,9 @@ function openSettings(focusId){
 function saveSettings(){
   document.querySelectorAll("#settingsList .mcard").forEach(card => {
     const id = card.dataset.id;
-    const keyEl = card.querySelector(".key"), modelEl = card.querySelector(".model");
+    const keyEl = card.querySelector(".key"), modelEl = card.querySelector(".model"), baseEl = card.querySelector(".base");
     if(keyEl) state.keys[id] = keyEl.value.trim();
+    if(baseEl) state.bases[id] = baseEl.value.trim();
     if(modelEl && modelEl.value.trim()){ state.models[id] = modelEl.value.trim(); const m = memberById(id); if(m) m.model = modelEl.value.trim(); }
   });
   state.leader = $("#leaderSel").value || null;
